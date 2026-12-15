@@ -164,3 +164,16 @@ def test_encoder_returning_the_wrong_number_of_vectors_is_rejected():
 
     with pytest.raises(ValueError, match="returned 3 vectors for 2 texts"):
         runner.encode_side(Broken(), ["a", "b"], ["x", "y"], role="query", reading=Reading(1, 512))
+
+
+def test_vectors_that_are_not_finite_are_refused_before_the_cache(tmp_path):
+    class Overflowing:
+        name = "overflowing"
+
+        def encode(self, texts, *, role, reading):
+            return np.full((len(texts), 4), np.nan, dtype=np.float32)
+
+    cache = runner.VectorCache(tmp_path)
+    with pytest.raises(ValueError, match="not finite"):
+        runner.encode_side(Overflowing(), ["a", "b"], ["x", "y"], role="query", reading=Reading(1, 512), cache=cache)
+    assert not any(tmp_path.rglob("*.npz")), "NaN vectors must not be cached"

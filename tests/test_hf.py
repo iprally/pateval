@@ -138,3 +138,54 @@ def test_an_unknown_prompt_variant_fails_before_any_download(monkeypatch):
     )
     with pytest.raises(KeyError, match="no prompt variant"):
         HFSpanEmbedder.from_config("patembed-base", get("patembed-base"), prompt="SAME")
+
+
+def test_the_attention_implementation_of_an_entry_reaches_the_model_and_the_identity(monkeypatch):
+    import transformers as hf_transformers
+
+    from pateval.registry import BaselineConfig
+
+    model_kwargs = {}
+
+    def load_model(*args, **kwargs):
+        model_kwargs.update(kwargs)
+        return _embedder("last_token").model
+
+    monkeypatch.setattr(hf_transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: _tokenizer())
+    monkeypatch.setattr(hf_transformers.AutoModel, "from_pretrained", load_model)
+    config = BaselineConfig("someone/model", "1" * 40, "last_token", 64, attn_implementation="eager")
+    embedder = HFSpanEmbedder.from_config("model", config, device="cpu")
+    assert model_kwargs["attn_implementation"] == "eager"
+    assert embedder.identity()["attn_implementation"] == "eager"
+
+
+def test_an_entry_without_an_attention_implementation_keeps_the_library_default(monkeypatch):
+    import transformers as hf_transformers
+
+    from pateval.registry import BaselineConfig
+
+    model_kwargs = {}
+
+    def load_model(*args, **kwargs):
+        model_kwargs.update(kwargs)
+        return _embedder("mean").model
+
+    monkeypatch.setattr(hf_transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: _tokenizer())
+    monkeypatch.setattr(hf_transformers.AutoModel, "from_pretrained", load_model)
+    embedder = HFSpanEmbedder.from_config("model", BaselineConfig("someone/model", "1" * 40, "mean", 64), device="cpu")
+    assert "attn_implementation" not in model_kwargs
+    assert "attn_implementation" not in embedder.identity()
+
+
+def test_an_entry_refuses_an_older_transformers_before_any_download(monkeypatch):
+    import transformers as hf_transformers
+
+    from pateval.registry import BaselineConfig
+
+    monkeypatch.setattr(hf_transformers, "__version__", "4.57.3")
+    monkeypatch.setattr(
+        hf_transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: pytest.fail("downloaded before the check")
+    )
+    config = BaselineConfig("someone/model", "1" * 40, "last_token", 64, min_transformers="5.0")
+    with pytest.raises(RuntimeError, match="needs transformers 5.0"):
+        HFSpanEmbedder.from_config("model", config)
