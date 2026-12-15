@@ -66,7 +66,7 @@ configuration that produced it:
 
 * the task and its source: dataset and commit, or file and SHA-256, plus the field views and any truncation;
 * the encoder's identity. For a registry model this is the repository, commit, readout, projection head,
-  prompt variant and strings, dtype and library versions. For your own encoder it is its spec, its
+  prompt variant and strings, dtype, library versions, and the attention implementation when the entry sets one. For your own encoder it is its spec, its
   arguments and whatever its `identity()` returns;
 * both readings, with their across-span pooling;
 * every metric with a bootstrap confidence interval over queries, for every qrel set;
@@ -206,6 +206,10 @@ every model it lists, and `registry verify` checks the first three against the m
 * a missing or wrong prompt (`config_sentence_transformers.json`). patembed's `retrieval_IN/OUT/MIXED` are
   domain labels rather than task instructions, and patembed-large without its prompt scores a fraction
   of its prompted value. With spans the prompt belongs in every span, not only the first;
+* an attention implementation or a `transformers` version that the model does not support. specter3-small
+  needs eager attention, because SDPA corrupts a batch of texts of different lengths, and the SPECTER3 models
+  load under transformers 4 without an error but give other vectors. The entry pins both
+  (`attn_implementation`, `min_transformers`), and the backend refuses an older `transformers`;
 * conflating the within-span readout with the across-span pooling.
 
 A model missing from the registry raises rather than getting a default. To add it, read its model card,

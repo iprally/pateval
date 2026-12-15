@@ -222,6 +222,12 @@ def encode_side(
     vectors = np.asarray(encoder.encode(texts, role=role, reading=reading), dtype=np.float32)
     if vectors.shape[0] != len(ids):
         raise ValueError(f"{encoder.name} returned {vectors.shape[0]} vectors for {len(ids)} texts")
+    # A NaN vector would still get a rank, by corpus position, and a plausible score; it must not reach the cache.
+    if not np.isfinite(vectors).all():
+        raise ValueError(
+            f"{encoder.name} returned vectors that are not finite for the {role} texts; a low precision such as "
+            "float16 can overflow, so try bfloat16 or float32"
+        )
     if cache and path is not None:
         cache.store(path, ids, vectors)
     return vectors

@@ -18,9 +18,13 @@ FULL_SHA = re.compile(r"[0-9a-f]{40}")
 NO_PROMPT = "none"
 DEFAULT_PROMPT = "default"
 
+# The `pooling_mode` names of sentence-transformers, as the readouts of this registry.
+_POOLING_MODES = {"cls": "cls", "mean": "mean", "lasttoken": "last_token"}
+
 # Where a prompt's wording comes from; `registry verify` checks only the first against the repository.
 FROM_REPOSITORY = "config_sentence_transformers.json"
 FROM_MODEL_CARD = "model card"
+FROM_PAPER = "paper"
 OURS = "ours"
 
 
@@ -46,6 +50,12 @@ class BaselineConfig:
     default_prompt: str = NO_PROMPT
     trust_remote_code: bool = False  # the repository ships its own modelling code, which then runs locally
     code_revision: str | None = None  # full commit SHA of the repository that holds that code
+    # The attention implementation passed to `from_pretrained` when the model card requires one; None keeps the
+    # library default.
+    attn_implementation: str | None = None
+    # The oldest `transformers` that loads the entry correctly, when older versions load it without an error but
+    # give other vectors.
+    min_transformers: str | None = None
     note: str = ""
 
     def prompt(self, variant: str | None = None) -> tuple[str, Prompt]:
@@ -66,6 +76,26 @@ _PATEMBED_PROMPTS = {
     "MIXED": Prompt("encode query for mixed document retrieval: ", "encode document for mixed retrieval: "),
     "OUT": Prompt("encode query for different document retrieval: ", "encode document for different retrieval: "),
 }
+
+# SPECTER3 prompts only the queries of asymmetric tasks, as "Instruct: <instruction>\nQuery: ", and takes no prompt on
+# documents or on either side of a symmetric task such as patent citations (model card). The SPECTER3 technical
+# report lists the instruction of each task (Tables 30 and 31); `patentmatch` is its instruction for a patent claim
+# against passages of the prior art cited for it.
+_SPECTER3_PROMPTS = {
+    "patentmatch": Prompt(
+        "Instruct: Given a claim from a patent application, find passages from other patents that support or refute "
+        "it.\nQuery: ",
+        None,
+        origin=FROM_PAPER,
+    ),
+}
+_SPECTER3_NOTE = (
+    "Causal, read at the last token: the end-of-text token that the tokenizer appends (<eos> for Gemma 3, "
+    "<|endoftext|> for Qwen3). Trained on inputs of up to 4,096 tokens, the length sentence-transformers truncates to "
+    "by default; the model card reports whole papers of up to 32K tokens. Patent citation tasks are symmetric and "
+    "take no prompt, hence the default `none`; `patentmatch` is for a claim against passages of other patents. "
+    "Needs transformers 5: older versions load it without an error but give other vectors."
+)
 
 REGISTRY: dict[str, BaselineConfig] = {
     "paecter": BaselineConfig(
@@ -179,6 +209,35 @@ REGISTRY: dict[str, BaselineConfig] = {
         default_prompt="patent",
         note="As qwen3-0.6b.",
     ),
+    "specter3-small": BaselineConfig(
+        "allenai/specter3-small",
+        "8a5075f072373099637dddf69e66e4d9c1ab5e16",
+        "last_token",
+        32768,
+        prompts=_SPECTER3_PROMPTS,
+        attn_implementation="eager",
+        min_transformers="5.0",
+        note=f"Gemma 3. The model card requires eager attention: with SDPA, a batch of texts of different lengths "
+        f"gets corrupted embeddings. float16 overflows to NaN; use bfloat16 or float32. {_SPECTER3_NOTE}",
+    ),
+    "specter3-base": BaselineConfig(
+        "allenai/specter3-base",
+        "4aee61ee243aa30347927735812b2748cd159b2d",
+        "last_token",
+        32768,
+        prompts=_SPECTER3_PROMPTS,
+        min_transformers="5.0",
+        note=f"Qwen3. {_SPECTER3_NOTE}",
+    ),
+    "specter3-large": BaselineConfig(
+        "allenai/specter3-large",
+        "e148273569bf2a7ef471c5d2281985b51a19ac56",
+        "last_token",
+        32768,
+        prompts=_SPECTER3_PROMPTS,
+        min_transformers="5.0",
+        note=f"Qwen3. {_SPECTER3_NOTE}",
+    ),
 }
 
 
@@ -279,6 +338,10 @@ def verify_against_hub(name: str) -> list[str]:
             "mean": pooling.get("pooling_mode_mean_tokens", False),
             "last_token": pooling.get("pooling_mode_lasttoken", False),
         }
+        # Newer sentence-transformers versions write one `pooling_mode` string instead of the boolean flags.
+        mode = pooling.get("pooling_mode")
+        if isinstance(mode, str):
+            declared[_POOLING_MODES.get(mode, mode)] = True
         if not declared.get(config.token_pooling, False):
             active = [mode for mode, on in declared.items() if on]
             problems.append(

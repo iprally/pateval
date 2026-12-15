@@ -102,3 +102,82 @@ def test_verify_flags_an_entry_without_the_prompts_its_repository_declares(monke
     )
     monkeypatch.setitem(registry.REGISTRY, "prompted", prompted)
     assert registry.verify_against_hub("prompted") == []
+
+
+def test_verify_reads_the_one_string_pooling_mode_of_newer_repositories(monkeypatch, tmp_path):
+    import json
+
+    import huggingface_hub
+
+    from huggingface_hub.errors import EntryNotFoundError
+
+    files = {"1_Pooling/config.json": {"embedding_dimension": 8, "pooling_mode": "lasttoken", "include_prompt": True}}
+
+    def download(repo_id, filename, **kwargs):
+        if filename not in files:
+            raise EntryNotFoundError(filename)
+        path = tmp_path / filename.replace("/", "_")
+        path.write_text(json.dumps(files[filename]))
+        return str(path)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setitem(
+        registry.REGISTRY, "last", registry.BaselineConfig("someone/model", "1" * 40, "last_token", 512)
+    )
+    monkeypatch.setitem(registry.REGISTRY, "mean", registry.BaselineConfig("someone/model", "1" * 40, "mean", 512))
+    assert registry.verify_against_hub("last") == []
+    assert registry.verify_against_hub("mean") == [
+        "mean: registry says 'mean' but 1_Pooling/config.json declares ['last_token']"
+    ]
+
+
+def test_specter3_models_read_the_last_token_and_prompt_no_patent_to_patent_task():
+    for name in ("specter3-small", "specter3-base", "specter3-large"):
+        config = registry.get(name)
+        assert config.token_pooling == "last_token" and not config.dense_head, name
+        assert config.prompt() == ("none", registry.Prompt()), name
+        _, claim_prompt = config.prompt("patentmatch")
+        assert claim_prompt.query.startswith("Instruct: ") and claim_prompt.query.endswith("\nQuery: "), name
+        assert claim_prompt.document is None, name
+        assert config.min_transformers == "5.0", name
+    assert registry.get("specter3-small").attn_implementation == "eager"
+    assert registry.get("specter3-base").attn_implementation is None
+    assert registry.get("specter3-large").attn_implementation is None
+
+
+def _run_in_a_fresh_interpreter(code, *flags):
+    """Run `code` in a new interpreter from the checkout, where no test has imported a pateval submodule yet."""
+    import pathlib
+    import subprocess
+    import sys
+
+    checkout = pathlib.Path(__file__).resolve().parents[1]
+    return subprocess.run(
+        [sys.executable, *flags, "-c", code], capture_output=True, text=True, check=False, cwd=checkout
+    )
+
+
+def test_the_registry_imports_with_only_the_standard_library():
+    # -S leaves site-packages out of the path, so only the standard library and the checkout can be imported.
+    result = _run_in_a_fresh_interpreter("import pateval.registry; print(len(pateval.registry.REGISTRY))", "-S")
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_package_exports_are_still_available():
+    import pateval
+
+    assert pateval.Reading(1, 512).span_length == 512
+    assert callable(pateval.evaluate)
+
+
+def test_the_former_submodule_attributes_and_dir_entries_remain():
+    # In this process, collecting the other test modules already imported pateval.scoring and pateval.tasks.
+    code = (
+        "import pateval; "
+        "assert callable(pateval.scoring.build_run); "
+        "assert pateval.tasks.FieldView is pateval.FieldView; "
+        "assert {'Reading', 'evaluate', 'scoring'} <= set(dir(pateval)); "
+        "assert not {'importlib', 'Any', '_EXPORTS'} & set(dir(pateval))"
+    )
+    result = _run_in_a_fresh_interpreter(code)
+    assert result.returncode == 0, result.stderr

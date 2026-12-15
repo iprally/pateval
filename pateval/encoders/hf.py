@@ -5,7 +5,8 @@ Requires the `hf` extra (`pip install pateval[hf]`). Nothing else in the package
 The three things that silently produce a wrong number for a public model are handled here from the
 registry entry: the within-span readout (CLS, mean or last token), a projection head shipped as a
 sentence-transformers `Dense` module, and the prompt prefix. The prompt is prepended to every span, since
-each span is an independent encoder input and the prompt conditions the embedding.
+each span is an independent encoder input and the prompt conditions the embedding. An entry can also pin the
+attention implementation and the oldest `transformers` that gives its published vectors.
 
 Everything is loaded from one resolved repository commit, so tokenizer, weights and projection head always
 belong together and the commit can be recorded next to the score. Repository code runs only when both the
@@ -113,6 +114,19 @@ def special_token_template(tokenizer: Any) -> tuple[list[int], list[int]]:
     raise ValueError(f"cannot locate the text inside the special-token template of {type(tokenizer).__name__}")
 
 
+def _require_transformers(name: str, minimum: str | None) -> None:
+    """Refuse to load an entry with a `transformers` older than the entry needs, before any download."""
+    import transformers
+
+    from packaging.version import Version
+
+    if minimum and Version(transformers.__version__) < Version(minimum):
+        raise RuntimeError(
+            f"{name} needs transformers {minimum} or newer, not {transformers.__version__}: an older version loads "
+            "it without an error but gives other vectors"
+        )
+
+
 def _dtype_argument() -> str:
     """`from_pretrained` took `torch_dtype` until transformers 4.56 renamed it to `dtype`."""
     import transformers
@@ -141,6 +155,7 @@ class HFSpanEmbedder:
     code_revision: str | None = None
     prompt_variant: str | None = None
     dtype: str | None = None
+    attn_implementation: str | None = None
 
     def __post_init__(self) -> None:
         if self.token_pooling not in POOLINGS:
@@ -176,16 +191,18 @@ class HFSpanEmbedder:
         from transformers import AutoModel, AutoTokenizer
 
         prompt_variant, prompt_texts = config.prompt(prompt)  # an unknown variant fails before any download
+        _require_transformers(name, config.min_transformers)
         trust = config.trust_remote_code if trust_remote_code is None else trust_remote_code
         if trust and not (config.code_revision and FULL_SHA.fullmatch(config.code_revision)):
             raise ValueError(f"{name}: refusing to run repository code without a pinned code_revision")
         commit = resolve_revision(config.hf_id, revision or config.revision)
         remote = {"trust_remote_code": True, "code_revision": config.code_revision} if trust else {}
+        attention = {"attn_implementation": config.attn_implementation} if config.attn_implementation else {}
 
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         tokenizer = AutoTokenizer.from_pretrained(config.hf_id, revision=commit, **remote)
         model = AutoModel.from_pretrained(
-            config.hf_id, revision=commit, **remote, **{_dtype_argument(): getattr(torch, dtype)}
+            config.hf_id, revision=commit, **remote, **attention, **{_dtype_argument(): getattr(torch, dtype)}
         )
         model = model.to(device).eval()
         dense = load_dense_head(config.hf_id, commit) if config.dense_head else None
@@ -210,6 +227,7 @@ class HFSpanEmbedder:
             code_revision=config.code_revision if trust else None,
             prompt_variant=prompt_variant,
             dtype=dtype,
+            attn_implementation=config.attn_implementation,
         )
 
     def identity(self) -> dict[str, Any]:
@@ -217,7 +235,11 @@ class HFSpanEmbedder:
         import torch
         import transformers
 
+        # Recorded only when an entry sets it, so that the records and cached vectors of the other models keep their
+        # keys.
+        attention = {"attn_implementation": self.attn_implementation} if self.attn_implementation else {}
         return {
+            **attention,
             "hf_id": self.hf_id,
             "revision": self.revision,
             "code_revision": self.code_revision,
